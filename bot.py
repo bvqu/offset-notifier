@@ -4,11 +4,12 @@ import discord
 from discord.ext import tasks
 from datetime import datetime
 import asyncio
+import io
 
 # ===== CONFIGURATION =====
-# Replace these with your actual credentials
-BOT_TOKEN = "YOUR_BOT_TOKEN_HERE"  # Replace with your Discord bot token
-CHANNEL_ID = 123456789012345678    # Replace with your Discord channel ID (as integer)
+# Get credentials from environment variables
+BOT_TOKEN = os.getenv("BOT_TOKEN", "YOUR_BOT_TOKEN_HERE")
+CHANNEL_ID = int(os.getenv("CHANNEL_ID", "123456789012345678"))
 
 # The URL to fetch offsets from
 OFFSETS_URL = "https://imtheo.lol/Offsets/Offsets.hpp"
@@ -65,15 +66,41 @@ def format_offsets_message(content):
         ""
     ]
     
-    # Process all lines and filter for offset definitions
+    # Include all lines from the content
     lines = content.split('\n')
     for line in lines:
-        line = line.strip()
-        # Include lines that look like offset definitions
-        if line and ('constexpr' in line or 'uintptr_t' in line or 'uint32_t' in line):
-            formatted_lines.append(line)
+        # Skip the version comment lines since we already extracted them
+        line_lower = line.lower()
+        if "roblox version:" in line_lower or "byfron version:" in line_lower:
+            continue
+        formatted_lines.append(line)
     
     return '\n'.join(formatted_lines), version_info
+
+def split_content_for_discord(content, max_length=1900):
+    """Split content into chunks that fit within Discord's message limit"""
+    if len(content) <= max_length:
+        return [content]
+    
+    chunks = []
+    lines = content.split('\n')
+    current_chunk = []
+    current_length = 0
+    
+    for line in lines:
+        line_length = len(line) + 1
+        if current_length + line_length > max_length and current_chunk:
+            chunks.append('\n'.join(current_chunk))
+            current_chunk = [line]
+            current_length = line_length
+        else:
+            current_chunk.append(line)
+            current_length += line_length
+    
+    if current_chunk:
+        chunks.append('\n'.join(current_chunk))
+    
+    return chunks
 
 async def check_for_updates():
     """Check if the offsets file has been updated"""
@@ -113,10 +140,6 @@ async def monitor_offsets():
         new_content, version_info = await check_for_updates()
         
         if new_content:
-            # Truncate if too long for Discord (2000 character limit for messages)
-            if len(new_content) > 1900:
-                new_content = new_content[:1900] + "\n// ... (content truncated)"
-            
             # Create embed for nicer formatting
             embed = discord.Embed(
                 title="🔧 Offsets Updated!",
@@ -130,8 +153,9 @@ async def monitor_offsets():
             # Send the embed first
             await channel.send(embed=embed)
             
-            # Send the code content in a code block
-            await channel.send(f"```cpp\n{new_content}\n```")
+            # Send as file to avoid length limits
+            file_content = io.BytesIO(new_content.encode('utf-8'))
+            await channel.send(file=discord.File(file_content, filename="Offsets.hpp"))
             
             print(f"📨 Posted updated offsets for {version_info['roblox_version']}")
 
@@ -148,16 +172,16 @@ async def on_message(message):
         new_content, version_info = await check_for_updates()
         
         if new_content:
-            if len(new_content) > 1900:
-                new_content = new_content[:1900] + "\n// ... (content truncated)"
-            
             embed = discord.Embed(
                 title="Current Offsets",
                 description=f"Roblox: {version_info['roblox_version']} | Byfron: {version_info['byfron_version']}",
                 color=0x0099ff
             )
             await message.channel.send(embed=embed)
-            await message.channel.send(f"```cpp\n{new_content}\n```")
+            
+            # Send as file to avoid length limits
+            file_content = io.BytesIO(new_content.encode('utf-8'))
+            await message.channel.send(file=discord.File(file_content, filename="Offsets.hpp"))
         else:
             await message.channel.send("✅ No new offsets found since last check.")
 
@@ -172,7 +196,7 @@ def home():
     return "🤖 Offset Monitor Bot is running!"
 
 def run():
-    app.run(host='0.0.0.0', port=8080)
+    app.run(host='0.0.0.0', port=5000)
 
 def keep_alive():
     t = Thread(target=run)
